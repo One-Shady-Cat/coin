@@ -1,0 +1,35 @@
+name: PR 944 pbuffer image format and modern GLX binding
+on:
+  push:
+    branches: [codex/diagnostics/pr944-image-format-r2-20261202]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Install diagnostic dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install freeglut3-dev xvfb xauth libgl1-mesa-dri mesa-utils x11-utils
+      - uses: actions/checkout@v7
+        with:
+          repository: coin3d/coin
+          ref: 3b454b9f5ea385ba3dfcbed2a3eb9bf6e670fe70
+          path: base
+          submodules: recursive
+          persist-credentials: false
+      - name: Inspect unchanged base and GLX image requests
+        run: bash harness/.github/scripts/pr944-image-format.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pr944-image-format-${{ github.run_id }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
