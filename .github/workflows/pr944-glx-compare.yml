@@ -1,0 +1,48 @@
+name: PR 944 GLX base and candidate comparison
+on:
+  push:
+    branches: [codex/diagnostics/pr944-glx-20261202]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Same-runner unchanged base and PR 944
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout diagnostic harness
+        uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Install original CI dependencies and diagnostic utilities
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install freeglut3-dev xvfb xauth libgl1-mesa-dri mesa-utils x11-utils
+      - name: Checkout unchanged base
+        uses: actions/checkout@v7
+        with:
+          repository: coin3d/coin
+          ref: 3b454b9f5ea385ba3dfcbed2a3eb9bf6e670fe70
+          path: base
+          submodules: recursive
+          persist-credentials: false
+      - name: Checkout published PR head
+        uses: actions/checkout@v7
+        with:
+          repository: One-Shady-Cat/coin
+          ref: 7fa5a78ec0a470297e51d631b239a89b6a4d114b
+          path: pr944
+          submodules: recursive
+          persist-credentials: false
+      - name: Build and compare on this runner
+        shell: bash
+        run: bash harness/.github/scripts/pr944-glx-compare.sh
+      - name: Preserve all evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr944-same-runner-glx-${{ github.run_id }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
