@@ -97,6 +97,34 @@ uint32_t SoBase::PImpl::writecounter = 0;
 
 // *************************************************************************
 
+namespace {
+
+class SoInputReadDepthGuard {
+public:
+  SoInputReadDepthGuard(SoInput * inputarg)
+    : input(inputarg), entered(SoInputP::pushReadDepth(inputarg))
+  {
+  }
+
+  ~SoInputReadDepthGuard()
+  {
+    if (this->entered) SoInputP::popReadDepth(this->input);
+  }
+
+  SbBool wasEntered(void) const
+  {
+    return this->entered;
+  }
+
+private:
+  SoInput * input;
+  SbBool entered;
+};
+
+} // namespace
+
+// *************************************************************************
+
 // Create a new SoNode-derived instance from the input stream.
 SoNode *
 SoBase::PImpl::readNode(SoInput * in)
@@ -267,6 +295,13 @@ SbBool
 SoBase::PImpl::readBase(SoInput * in, SbName & classname, SoBase *& base)
 {
   assert(classname != "");
+
+  SoInputReadDepthGuard depthguard(in);
+  if (!depthguard.wasEntered()) {
+    base = NULL;
+    SoReadError::post(in, "Maximum scene object nesting depth exceeded");
+    return FALSE;
+  }
 
 #if COIN_DEBUG && 0 // debug
   SoDebugError::postInfo("SoBase::readBase", "classname: '%s'",
@@ -582,8 +617,10 @@ SoBase::PImpl::flushInput(SoInput * in)
 #ifdef COIN_TEST_SUITE
 
 #include <cstring>
+#include <Inventor/C/tidbits.h>
 #include <Inventor/SoDB.h>
 #include <Inventor/SoInput.h>
+#include <Inventor/errors/SoReadError.h>
 #include <Inventor/nodes/SoNode.h>
 #include <Inventor/fields/SoSFTime.h>
 
@@ -635,6 +672,49 @@ BOOST_AUTO_TEST_CASE(realTime_globalfield_import)
   //Restore state
   realtime->setValue(realTimeStorage);
 
+}
+
+static void
+readDepthErrorHandler(const SoError * error, void * data)
+{
+}
+
+BOOST_AUTO_TEST_CASE(scene_object_nesting_depth_is_bounded)
+{
+  const char * envname = "COIN_SOINPUT_MAXIMUM_NESTING_DEPTH";
+  const char * oldenv = coin_getenv(envname);
+  const SbBool hadoldenv = oldenv != NULL;
+  const SbString oldvalue = hadoldenv ? oldenv : "";
+
+  (void) coin_setenv(envname, "2", TRUE);
+  SoInput acceptedinput;
+  SoInput rejectedinput;
+  if (hadoldenv) (void) coin_setenv(envname, oldvalue.getString(), TRUE);
+  else coin_unsetenv(envname);
+
+  static const char acceptedscene[] =
+    "#Inventor V2.1 ascii\n"
+    "Separator { Cube {} }";
+  acceptedinput.setBuffer(acceptedscene, strlen(acceptedscene));
+  SoNode * acceptedroot = NULL;
+  BOOST_CHECK(SoDB::read(&acceptedinput, acceptedroot));
+  BOOST_CHECK(acceptedroot != NULL);
+  if (acceptedroot) {
+    acceptedroot->ref();
+    acceptedroot->unref();
+  }
+
+  SoErrorCB * preverrorcb = SoReadError::getHandlerCallback();
+  void * preverrordata = SoReadError::getHandlerData();
+  SoReadError::setHandlerCallback(readDepthErrorHandler, NULL);
+  static const char rejectedscene[] =
+    "#Inventor V2.1 ascii\n"
+    "Separator { Separator { Cube {} } }";
+  rejectedinput.setBuffer(rejectedscene, strlen(rejectedscene));
+  SoNode * rejectedroot = NULL;
+  BOOST_CHECK(!SoDB::read(&rejectedinput, rejectedroot));
+  BOOST_CHECK(rejectedroot == NULL);
+  SoReadError::setHandlerCallback(preverrorcb, preverrordata);
 }
 
 #endif // COIN_TEST_SUITE
