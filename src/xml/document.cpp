@@ -301,6 +301,17 @@ cc_xml_doc_expat_processing_instruction_handler_cb(void * COIN_UNUSED_ARG(userda
 #endif // DEV_DEBUG
 }
 
+void
+cc_xml_doc_expat_start_doctype_decl_handler_cb(void * userdata,
+                                                const XML_Char * COIN_UNUSED_ARG(doctypename),
+                                                const XML_Char * COIN_UNUSED_ARG(sysid),
+                                                const XML_Char * COIN_UNUSED_ARG(pubid),
+                                                int COIN_UNUSED_ARG(hasinternalsubset))
+{
+  XML_Parser parser = static_cast<XML_Parser>(userdata);
+  XML_StopParser(parser, XML_FALSE);
+}
+
 
 void
 cc_xml_doc_create_parser_x(cc_xml_doc * doc)
@@ -316,6 +327,7 @@ cc_xml_doc_create_parser_x(cc_xml_doc * doc)
   XML_SetCharacterDataHandler(doc->parser,
                               cc_xml_doc_expat_character_data_handler_cb);
   XML_SetProcessingInstructionHandler(doc->parser, cc_xml_doc_expat_processing_instruction_handler_cb);
+  XML_SetStartDoctypeDeclHandler(doc->parser, cc_xml_doc_expat_start_doctype_decl_handler_cb);
 }
 
 void
@@ -470,7 +482,10 @@ cc_xml_doc_read_file_x(cc_xml_doc * doc, const char * path)
     int bytes = static_cast<int>(fread(buf, 1, 8192, fp));
     final = feof(fp);
     XML_Status status = XML_ParseBuffer(doc->parser, bytes, final);
-    if (status != XML_STATUS_OK) { cc_xml_doc_handle_parse_error(doc); }
+    if (status != XML_STATUS_OK) {
+      cc_xml_doc_handle_parse_error(doc);
+      error = TRUE;
+    }
   }
 
   fclose(fp);
@@ -879,6 +894,7 @@ cc_xml_doc_handle_parse_warning(const cc_xml_doc * doc, const char * message)
 #ifdef COIN_TEST_SUITE
 
 #include <memory>
+#include <Inventor/C/XML/element.h>
 #include <Inventor/C/XML/parser.h>
 #include <Inventor/C/XML/path.h>
 
@@ -907,6 +923,58 @@ BOOST_AUTO_TEST_CASE(bufread)
 
   cc_xml_doc_delete_x(doc1);
   cc_xml_doc_delete_x(doc2);
+}
+
+BOOST_AUTO_TEST_CASE(reject_doctype)
+{
+  const char * buffer =
+"<!DOCTYPE test [\n"
+"  <!ENTITY a \"aaaaaaaaaa\">\n"
+"  <!ENTITY b \"&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;\">\n"
+"]>\n"
+"<test>&b;</test>\n";
+  cc_xml_doc * doc = cc_xml_doc_new();
+
+  BOOST_CHECK_MESSAGE(!cc_xml_doc_read_buffer_x(doc, buffer, strlen(buffer)),
+                      "DOCTYPE declarations must be rejected before entity expansion");
+  BOOST_CHECK_MESSAGE(cc_xml_doc_get_root(doc) == NULL,
+                      "DOCTYPE rejection must happen before DOM construction");
+
+  cc_xml_doc_delete_x(doc);
+}
+
+BOOST_AUTO_TEST_CASE(reject_split_doctype)
+{
+  const char * first = "<!DOC";
+  const char * second = "TYPE test [<!ENTITY value \"expanded\">]><test>&value;</test>";
+  cc_xml_doc * doc = cc_xml_doc_new();
+
+  BOOST_REQUIRE_MESSAGE(cc_xml_doc_parse_buffer_partial_x(doc, first, strlen(first)),
+                        "an incomplete streaming token should await more input");
+  BOOST_CHECK_MESSAGE(!cc_xml_doc_parse_buffer_partial_done_x(doc, second, strlen(second)),
+                      "a split DOCTYPE token must not bypass rejection");
+  BOOST_CHECK_MESSAGE(cc_xml_doc_get_root(doc) == NULL,
+                      "split DOCTYPE rejection must happen before DOM construction");
+
+  cc_xml_doc_delete_x(doc);
+}
+
+BOOST_AUTO_TEST_CASE(accept_predefined_entities)
+{
+  const char * buffer = "<test>safe &amp; sound</test>";
+  cc_xml_doc * doc = cc_xml_read_buffer(buffer);
+
+  BOOST_REQUIRE_MESSAGE(doc != NULL,
+                        "ordinary XML using predefined entities should remain valid");
+  cc_xml_elt * root = cc_xml_doc_get_root(doc);
+  std::string text;
+  for (int i = 0; i < cc_xml_elt_get_num_children(root); ++i) {
+    const char * cdata = cc_xml_elt_get_cdata(cc_xml_elt_get_child(root, i));
+    if (cdata) text += cdata;
+  }
+  BOOST_CHECK_EQUAL(text, std::string("safe & sound"));
+
+  cc_xml_doc_delete_x(doc);
 }
 
 #endif // !COIN_TEST_SUITE
