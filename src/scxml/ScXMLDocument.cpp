@@ -41,6 +41,10 @@
 #include <cassert>
 #include <cstring>
 #include <map>
+#include <string>
+#include <vector>
+
+#include <sys/stat.h>
 
 #include <memory>
 
@@ -263,12 +267,83 @@ struct cc_xml_doc_deleter {
 };
 
 typedef std::unique_ptr<cc_xml_doc, cc_xml_doc_deleter> cc_xml_doc_ptr;
+
+static const size_t SCXML_MAX_FILE_INCLUDE_DEPTH = 64;
+
+struct ScXMLFileIdentity {
+  explicit ScXMLFileIdentity(const char * filenamearg)
+    : filename(filenamearg), hasstat(false)
+  {
+    if (strncmp(filenamearg, "coin:", 5) != 0 &&
+        stat(filenamearg, &this->statinfo) == 0) {
+      this->hasstat = true;
+    }
+  }
+
+  bool matches(const ScXMLFileIdentity & other) const
+  {
+    if (this->filename == other.filename) return true;
+    return this->hasstat && other.hasstat &&
+      this->statinfo.st_ino != 0 &&
+      this->statinfo.st_dev == other.statinfo.st_dev &&
+      this->statinfo.st_ino == other.statinfo.st_ino;
+  }
+
+  std::string filename;
+  struct stat statinfo;
+  bool hasstat;
+};
+
+static thread_local std::vector<ScXMLFileIdentity> scxml_active_files;
+
+class ScXMLFileReadGuard {
+public:
+  explicit ScXMLFileReadGuard(const char * filename)
+    : entered(false)
+  {
+    if (scxml_active_files.size() >= SCXML_MAX_FILE_INCLUDE_DEPTH) {
+      SoDebugError::post("ScXMLDocument::readFile",
+                         "maximum file inclusion depth (%u) exceeded while opening '%s'",
+                         static_cast<unsigned int>(SCXML_MAX_FILE_INCLUDE_DEPTH),
+                         filename);
+      return;
+    }
+
+    const ScXMLFileIdentity incoming(filename);
+    for (size_t i = 0; i < scxml_active_files.size(); ++i) {
+      if (incoming.matches(scxml_active_files[i])) {
+        SoDebugError::post("ScXMLDocument::readFile",
+                           "recursive file inclusion rejected for '%s'",
+                           filename);
+        return;
+      }
+    }
+
+    scxml_active_files.push_back(incoming);
+    this->entered = true;
+  }
+
+  ~ScXMLFileReadGuard(void)
+  {
+    if (this->entered) scxml_active_files.pop_back();
+  }
+
+  bool wasEntered(void) const { return this->entered; }
+
+private:
+  bool entered;
+};
 } // namespace
 
 ScXMLDocument *
 ScXMLDocument::readFile(const char * filename)
 {
   ScXMLDocument * scxmldoc = NULL;
+
+  if (filename == NULL || filename[0] == '\0') return NULL;
+
+  ScXMLFileReadGuard readguard(filename);
+  if (!readguard.wasEntered()) return NULL;
 
   if (strncmp(filename, "coin:", 5) == 0) { // is a "resource"
     //size_t buffersize = 0;

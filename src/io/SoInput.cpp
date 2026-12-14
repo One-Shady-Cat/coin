@@ -151,6 +151,34 @@ struct soinput_tls_data {
   int instancecount;
 };
 
+static const int SOINPUT_MAX_FILE_STACK_DEPTH = 64;
+
+static SbBool
+soinput_file_is_active(const SbString & fullname,
+                       const SbList<SoInput_FileInfo *> & filestack)
+{
+  struct stat incomingstat;
+  const SbBool incomingstatok =
+    stat(fullname.getString(), &incomingstat) == 0;
+
+  for (int i = 0; i < filestack.getLength(); ++i) {
+    const SbString & activefile = filestack[i]->ivFilename();
+    if (activefile.getLength() == 0 || activefile == "<stdin>") continue;
+
+    if (activefile == fullname) return TRUE;
+
+    struct stat activestat;
+    if (incomingstatok &&
+        incomingstat.st_ino != 0 &&
+        stat(activefile.getString(), &activestat) == 0 &&
+        incomingstat.st_dev == activestat.st_dev &&
+        incomingstat.st_ino == activestat.st_ino) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
 static void
 soinput_construct_tls_data(void * closure)
 {
@@ -557,9 +585,23 @@ SoInput::pushFile(const char * filename)
     this->closeFile();
   }
 
+  if (this->filestack.getLength() >= SOINPUT_MAX_FILE_STACK_DEPTH) {
+    SoReadError::post(this,
+                      "Maximum file inclusion depth (%d) exceeded while opening '%s'",
+                      SOINPUT_MAX_FILE_STACK_DEPTH, filename);
+    return FALSE;
+  }
+
   SbString fullname;
   FILE * fp = this->findFile(filename, fullname);
   if (fp) {
+    if (soinput_file_is_active(fullname, this->filestack)) {
+      fclose(fp);
+      SoReadError::post(this, "Recursive file inclusion rejected for '%s'",
+                        fullname.getString());
+      return FALSE;
+    }
+
     SoInput_Reader * reader = SoInput_Reader::createReader(fp, fullname);
     SoInput_FileInfo * newfile =
       new SoInput_FileInfo(reader, PRIVATE(this)->copied_references);
