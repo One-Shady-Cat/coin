@@ -859,32 +859,48 @@ SoInput::getASCIIFile(char & c)
 
 /*!
   Reads an unsigned integer in hexadecimal format from the current stream.
-  Note that no error checking is done to see if it actually is a hex
-  format value.
 
   A number in hexadecimal format must have the "0x" prefix.
 
-  Returns \c FALSE if end of file is encountered.
+  Returns \c FALSE if the value is malformed or has more than eight
+  hexadecimal digits.
 */
 SbBool
 SoInput::readHex(uint32_t & l)
 {
   assert(!this->isBinary());
 
-  // FIXME: this is a tremendously stupid function. Should obsolete it.
+  SoInput_FileInfo * fi = PRIVATE(this)->getTopOfStackPopOnEOF();
+  if (!fi) return FALSE;
 
-  // FIXME: no checking for array overwriting. Dangerous. 19990625 mortene.
-  char buffer[1024];
-  char * bufptr = buffer;
+  char c;
+  if (!fi->readChar(&c, '0') || !fi->readChar(&c, 'x')) return FALSE;
 
-  if (this->readChar(bufptr, '0')) {
-    if (this->readChar(bufptr + 1, 'x')) {
-      bufptr += 2 + this->readHexDigits(bufptr + 2);
+  uint32_t value = 0;
+  unsigned int digits = 0;
+  SbBool overlong = FALSE;
+  while (fi->get(c)) {
+    uint32_t digit;
+    if (c >= '0' && c <= '9') digit = (uint32_t)(c - '0');
+    else if (c >= 'a' && c <= 'f') digit = (uint32_t)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') digit = (uint32_t)(c - 'A' + 10);
+    else {
+      fi->putBack(c);
+      break;
+    }
+
+    if (digits < 8) {
+      value = (value << 4) | digit;
+      ++digits;
+    }
+    else {
+      overlong = TRUE;
     }
   }
 
-  *bufptr = '\0';
-  sscanf(buffer, "%x", &l);
+  if (digits == 0 || overlong) return FALSE;
+
+  l = value;
   return TRUE;
 }
 
@@ -2647,3 +2663,48 @@ SoInput::findFile(const char * basename, SbString & fullname)
 #undef READ_UNSIGNED_INTEGER
 #undef READ_REAL
 #undef PRIVATE
+
+#ifdef COIN_TEST_SUITE
+
+#include <Inventor/SoInput.h>
+#include <string>
+
+BOOST_AUTO_TEST_CASE(readHexAcceptsUint32Range)
+{
+  const char input[] = "0xDeAdBEEF;";
+  SoInput in;
+  in.setBuffer(input, sizeof(input) - 1);
+
+  uint32_t value = 0;
+  BOOST_REQUIRE(in.readHex(value));
+  BOOST_CHECK_EQUAL(value, 0xdeadbeefu);
+
+  char delimiter = '\0';
+  BOOST_REQUIRE(in.get(delimiter));
+  BOOST_CHECK_EQUAL(delimiter, ';');
+
+  const char shortinput[] = "0x7";
+  SoInput shortin;
+  shortin.setBuffer(shortinput, sizeof(shortinput) - 1);
+
+  value = 0;
+  BOOST_REQUIRE(shortin.readHex(value));
+  BOOST_CHECK_EQUAL(value, 7u);
+}
+
+BOOST_AUTO_TEST_CASE(readHexRejectsOverlongToken)
+{
+  const std::string input = std::string("0x") + std::string(2048, 'a') + ";";
+  SoInput in;
+  in.setBuffer(input.data(), input.size());
+
+  uint32_t value = 0x12345678u;
+  BOOST_CHECK(!in.readHex(value));
+  BOOST_CHECK_EQUAL(value, 0x12345678u);
+
+  char delimiter = '\0';
+  BOOST_REQUIRE(in.get(delimiter));
+  BOOST_CHECK_EQUAL(delimiter, ';');
+}
+
+#endif // COIN_TEST_SUITE
