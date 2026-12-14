@@ -244,8 +244,10 @@
 #include <Inventor/fields/SoMField.h>
 
 #include <cassert>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #include <Inventor/SoInput.h>
 #include <Inventor/SoOutput.h>
@@ -262,6 +264,21 @@ using std::memcpy;
 using std::memset;
 using std::strlen;
 #endif // !COIN_WORKAROUND_NO_USING_STD_FUNCS
+
+// *************************************************************************
+
+// SoMField stores element counts and capacities as int, and several binary
+// input interfaces also use int lengths. Keep every backing store's byte
+// extent in that representable range.
+static const size_t MFIELD_MAX_ALLOCATION_SIZE = size_t(INT_MAX);
+
+static SbBool
+mfield_size_is_valid(const int count, const int elementsize,
+                     const size_t maxbytes)
+{
+  return count >= 0 && elementsize > 0 &&
+    size_t(count) <= maxbytes / size_t(elementsize);
+}
 
 // *************************************************************************
 
@@ -480,22 +497,15 @@ SoMField::readValue(SoInput * in)
     int numtoread;
     READ_VAL(numtoread);
 
-    // Sanity checking on the value, to avoid barfing on corrupt
-    // files.
-    if (numtoread < 0) {
+    // Validate both the element count and its allocation byte extent before
+    // the count can reach the field's allocation strategy.
+    const int elementsize = this->fieldSizeof();
+    if (!mfield_size_is_valid(numtoread, elementsize,
+                              MFIELD_MAX_ALLOCATION_SIZE)) {
       SoReadError::post(in, "invalid number of values in field: %d",
                         numtoread);
       return FALSE;
     }
-#if 0 // tmp disabled until we come up with something better
-    // FIXME: this limit is way too low. Not sure if a limit is a good
-    // thing at all. 20000405 mortene.
-    else if (numtoread > 32768) {
-      SoReadError::post(in, "%d values in field, file probably corrupt",
-                        numtoread);
-      return FALSE;
-    }
-#endif // disabled
 
     this->makeRoom(numtoread);
     if (!this->readBinaryValues(in, numtoread)) { return FALSE; }
@@ -802,7 +812,11 @@ SoMField::allocValues(int newnum)
     this->maxNum = 0;
   }
   else if (newnum > this->maxNum || newnum < this->num) {
-    int fsize = this->fieldSizeof();
+    const int fsize = this->fieldSizeof();
+    if (!mfield_size_is_valid(newnum, fsize,
+                              MFIELD_MAX_ALLOCATION_SIZE)) {
+      throw std::bad_array_new_length();
+    }
     if (this->valuesPtr()) {
 
       // Allocation strategy is to repeatedly double the size of the
@@ -812,24 +826,32 @@ SoMField::allocValues(int newnum)
       //
       // I think this will handle both cases quite gracefully: 1)
       // newnum > this->maxNum, 2) newnum < num
-      int oldmaxnum = this->maxNum;
-      while (newnum > this->maxNum) this->maxNum *= 2;
-      while ((this->maxNum / 2) >= newnum) this->maxNum /= 2;
+      const int oldmaxnum = this->maxNum;
+      const int maxcapacity =
+        int(MFIELD_MAX_ALLOCATION_SIZE / size_t(fsize));
+      int newmaxnum = this->maxNum;
+      while (newnum > newmaxnum && newmaxnum <= maxcapacity / 2) {
+        newmaxnum *= 2;
+      }
+      if (newnum > newmaxnum) newmaxnum = newnum;
+      while ((newmaxnum / 2) >= newnum) newmaxnum /= 2;
+      if (newmaxnum > maxcapacity) newmaxnum = newnum;
 
 #if COIN_DEBUG && 0 // debug
       SoDebugError::postInfo("SoMField::allocValues",
                              "'%s' newnum==%d, old/new %p->maxNum==%d/%d",
                              this->getTypeId().getName().getString(),
-                             newnum, this, oldmaxnum, this->maxNum);
+                             newnum, this, oldmaxnum, newmaxnum);
 
 #endif // debug
 
-      if (oldmaxnum != this->maxNum) {
+      if (oldmaxnum != newmaxnum) {
         // FIXME: Umm.. aren't we supposed to use realloc() here?
         // 20000915 mortene.
-        size_t buffersize = size_t(this->maxNum) * size_t(fsize);
-        unsigned char * newblock = new unsigned char[this->maxNum * fsize];
-        size_t copysize = size_t(fsize) * size_t(SbMin(this->num, newnum));
+        const size_t buffersize = size_t(newmaxnum) * size_t(fsize);
+        unsigned char * newblock = new unsigned char[buffersize];
+        const size_t copysize =
+          size_t(fsize) * size_t(SbMin(this->num, newnum));
         (void)memcpy(newblock, this->valuesPtr(), copysize);
         // we have to dereference old values in SoMFNode, SoMFPath and
         // SoMFEngine, so we just initialize the part of the array
@@ -842,10 +864,11 @@ SoMField::allocValues(int newnum)
         }
         this->setValuesPtr(newblock);
         this->userDataIsUsed = FALSE;
+        this->maxNum = newmaxnum;
       }
     }
     else {
-      size_t buffersize = size_t(newnum) * size_t(fsize);
+      const size_t buffersize = size_t(newnum) * size_t(fsize);
       unsigned char * data = new unsigned char[buffersize];
       // we have to dereference old values in SoMFNode, SoMFPath and
       // SoMFEngine, so we just initialize the array to NULL.
@@ -882,3 +905,17 @@ SoMField::setChangedIndices(const int chgidx, const int numchgind)
   this->changedIndex = chgidx;
   this->numChangedIndices = numchgind;
 }
+
+// *************************************************************************
+
+#ifdef COIN_TEST_SUITE
+
+BOOST_AUTO_TEST_CASE(binary_allocation_size_validation)
+{
+  BOOST_CHECK(mfield_size_is_valid(32768, int(sizeof(float)),
+                                   MFIELD_MAX_ALLOCATION_SIZE));
+  BOOST_CHECK(!mfield_size_is_valid(0x40000000, int(sizeof(float)),
+                                    MFIELD_MAX_ALLOCATION_SIZE));
+}
+
+#endif // COIN_TEST_SUITE
