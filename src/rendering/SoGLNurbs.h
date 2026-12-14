@@ -44,6 +44,18 @@ class SoShape;
 
 SbBool sogl_calculate_nurbs_normals();
 
+SbBool sogl_validate_nurbs_curve(const int numctrlpts,
+                                 const int numcoords,
+                                 const int numcoordindex = -1,
+                                 const int32_t * coordindex = NULL);
+
+SbBool sogl_validate_nurbs_surface(const int numuctrlpts,
+                                   const int numvctrlpts,
+                                   const int numcoords,
+                                   const int numcoordindex,
+                                   const int32_t * coordindex,
+                                   int & numctrlpts);
+
 void
 sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
                           void * nurbsrenderer,
@@ -54,7 +66,7 @@ sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
                           const float * sknotvec, const float * tknotvec,
                           const int numsknot, const int numtknot,
                           const SbBool glrender,
-                          const int numcoordindex = 0, const int32_t * coordindex = NULL,
+                          const int numcoordindex = -1, const int32_t * coordindex = NULL,
                           const int numtexcoordindex = 0, const int32_t * texcoordindex = NULL);
 
 void sogl_render_nurbs_curve(SoAction * action, SoShape * shape,
@@ -64,7 +76,7 @@ void sogl_render_nurbs_curve(SoAction * action, SoShape * shape,
                              const int numknots,
                              const SbBool glrender,
                              const SbBool drawaspoints = FALSE,
-                             const int numcoordindex = 0, const int32_t * coordindex = NULL);
+                             const int numcoordindex = -1, const int32_t * coordindex = NULL);
 
 
 

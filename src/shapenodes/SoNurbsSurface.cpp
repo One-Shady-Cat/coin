@@ -270,12 +270,14 @@ SoNurbsSurface::computeBBox(SoAction * action, SbBox3f & box, SbVec3f & center)
   const SoCoordinateElement * coordelem =
     SoCoordinateElement::getInstance(state);
 
-  int num =
-    this->numUControlPoints.getValue() * this->numVControlPoints.getValue();
-  assert(num <= coordelem->getNum());
+  int num;
+  box.makeEmpty();
+  if (!sogl_validate_nurbs_surface(this->numUControlPoints.getValue(),
+                                   this->numVControlPoints.getValue(),
+                                   coordelem->getNum(), -1, NULL,
+                                   num)) return;
 
   SbVec3f acccenter(0.0f, 0.0f, 0.0f);
-  box.makeEmpty();
 
   if (coordelem->is3D()) {
     const SbVec3f * coords = coordelem->getArrayPtr3();

@@ -250,13 +250,11 @@ SoNurbsCurve::computeBBox(SoAction * action, SbBox3f & box, SbVec3f & center)
   const SoCoordinateElement * coordelem =
     SoCoordinateElement::getInstance(state);
 
-  int numCoords = coordelem->getNum();
-  int num = this->numControlPoints.getValue();
-
-  assert(num <= numCoords);
+  const int num = this->numControlPoints.getValue();
+  box.makeEmpty();
+  if (!sogl_validate_nurbs_curve(num, coordelem->getNum())) return;
 
   SbVec3f acccenter(0.0f, 0.0f, 0.0f);
-  box.makeEmpty();
   if (coordelem->is3D()) {
     const SbVec3f * coords = coordelem->getArrayPtr3();
     assert(coords);

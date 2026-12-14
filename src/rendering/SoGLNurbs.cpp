@@ -57,6 +57,7 @@
 #include "tidbitsp.h"
 #include "glue/glp.h"
 
+#include <climits>
 #include <cstdlib>
 
 SbBool
@@ -68,6 +69,46 @@ sogl_calculate_nurbs_normals()
     calculatenurbsnormals = env ? atoi(env) : 1;
   }
   return calculatenurbsnormals ? TRUE : FALSE;
+}
+
+SbBool
+sogl_validate_nurbs_curve(const int numctrlpts,
+                          const int numcoords,
+                          const int numcoordindex,
+                          const int32_t * coordindex)
+{
+  if (numctrlpts <= 0 || numcoords < 0) return FALSE;
+
+  if (numcoordindex >= 0) {
+    if (numcoordindex < numctrlpts || coordindex == NULL) return FALSE;
+    for (int i = 0; i < numcoordindex; i++) {
+      if (coordindex[i] < 0 || coordindex[i] >= numcoords) return FALSE;
+    }
+  }
+  else if (numctrlpts > numcoords) return FALSE;
+
+  return TRUE;
+}
+
+SbBool
+sogl_validate_nurbs_surface(const int numuctrlpts,
+                            const int numvctrlpts,
+                            const int numcoords,
+                            const int numcoordindex,
+                            const int32_t * coordindex,
+                            int & numctrlpts)
+{
+  numctrlpts = 0;
+  if (numuctrlpts <= 0 || numvctrlpts <= 0 ||
+      numuctrlpts > INT_MAX / numvctrlpts) return FALSE;
+
+  numctrlpts = numuctrlpts * numvctrlpts;
+  if (!sogl_validate_nurbs_curve(numctrlpts, numcoords,
+                                 numcoordindex, coordindex)) {
+    numctrlpts = 0;
+    return FALSE;
+  }
+  return TRUE;
 }
 
 namespace {
@@ -972,6 +1013,40 @@ sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
   const SoCoordinateElement * coords =
     SoCoordinateElement::getInstance(state);
 
+  int numctrlpts;
+  if (!sogl_validate_nurbs_surface(numuctrlpts, numvctrlpts,
+                                   coords->getNum(), numcoordindex,
+                                   coordindex, numctrlpts)) return;
+
+  const int dim = coords->is3D() ? 3 : 4;
+  if (numctrlpts > INT_MAX / dim) return;
+  if (numcoordindex > INT_MAX / dim) return;
+
+  const SbBool okcheckelem =
+    state->isElementEnabled(SoMultiTextureEnabledElement::getClassStackIndex());
+  const SbBool textureenabled =
+    !okcheckelem || SoMultiTextureEnabledElement::get(state, 0);
+  const SoMultiTextureCoordinateElement * tc = NULL;
+  SbBool useexplicittexcoords = FALSE;
+  int numtexctrlpts = 0;
+  if (textureenabled) {
+    tc = SoMultiTextureCoordinateElement::getInstance(state);
+    useexplicittexcoords =
+      numsctrlpts && numtctrlpts && numsknot && numtknot &&
+      tc->getType() == SoMultiTextureCoordinateElement::EXPLICIT &&
+      tc->getNum();
+    if (useexplicittexcoords) {
+      const int checkedtexindexcount =
+        numtexcoordindex > 0 ? numtexcoordindex : -1;
+      if (!sogl_validate_nurbs_surface(numsctrlpts, numtctrlpts,
+                                       tc->getNum(), checkedtexindexcount,
+                                       texcoordindex, numtexctrlpts)) return;
+      const int texdim = tc->is2D() ? 2 : 4;
+      if (numtexctrlpts > INT_MAX / texdim) return;
+      if (numtexcoordindex > INT_MAX / texdim) return;
+    }
+  }
+
   if (GLUWrapper()->versionMatchesAtLeast(1, 3, 0)) {
     // Should not set mode if GLU version is < 1.3, as NURBS_RENDERER
     // was the only game in town back then in the old days.
@@ -1007,24 +1082,30 @@ sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
                                           viewport);
   }
 
-  int dim = coords->is3D() ? 3 : 4;
-
   const SoCoordinateElement * coordelem =
     SoCoordinateElement::getInstance(state);
-
-  if (!coords->getNum()) return;
 
   GLfloat * ptr = coords->is3D() ?
     (GLfloat *)coordelem->getArrayPtr3() :
     (GLfloat *)coordelem->getArrayPtr4();
 
   // just copy indexed control points into a linear array
-  if (numcoordindex && coordindex) {
+  if (numcoordindex >= 0) {
     SbList <float> * tmpcoordlist = sogl_get_tmpcoordlist();
     tmpcoordlist->truncate(0);
     for (int i = 0; i < numcoordindex; i++) {
-      for (int j = 0; j < dim; j++) {
-        tmpcoordlist->append(ptr[coordindex[i]*dim+j]);
+      if (coords->is3D()) {
+        const SbVec3f & coord = coords->get3(coordindex[i]);
+        tmpcoordlist->append(coord[0]);
+        tmpcoordlist->append(coord[1]);
+        tmpcoordlist->append(coord[2]);
+      }
+      else {
+        const SbVec4f & coord = coords->get4(coordindex[i]);
+        tmpcoordlist->append(coord[0]);
+        tmpcoordlist->append(coord[1]);
+        tmpcoordlist->append(coord[2]);
+        tmpcoordlist->append(coord[3]);
       }
     }
     ptr = (float*) tmpcoordlist->getArrayPtr();
@@ -1038,6 +1119,8 @@ sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
 
   int ustride = dim;
   int vstride = dim * numuctrlpts;
+  const int normalustride = 3;
+  const int normalvstride = 3 * numuctrlpts;
 
   for (int k = 0; k < dim; k++) {
     // compare first and last values in u direction
@@ -1094,20 +1177,20 @@ sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
     // correct the normals if zero normals are present!
     for (int j = 0; j < numvctrlpts; j++) {
       for (int i = 0; i < numuctrlpts; i++) {
-        int idx = j*3*vstride/dim + i*3*ustride/dim;
+        int idx = j * normalvstride + i * normalustride;
         // because we explicitly set the normal to 0.0f we can compare against 0.0f!
         if ( ptrnormals[idx] == 0.0f && ptrnormals[idx+1] == 0.0f && ptrnormals[idx+2] == 0.0f ) {
           int idx2 = 0;
           if ( i+1 < numuctrlpts )
-            idx2 = idx + 3*ustride/dim;
+            idx2 = idx + normalustride;
           else if ( i-1 >= 0)
-            idx2 = idx - 3*ustride/dim;
+            idx2 = idx - normalustride;
           // use the neighbor v, if the neighbor u also has no normal
           if ( ptrnormals[idx2] == 0.0f && ptrnormals[idx2+1] == 0.0f && ptrnormals[idx2+2] == 0.0f ) {
             if ( j+1 < numvctrlpts )
-              idx2 = idx + 3*vstride/dim;
+              idx2 = idx + normalvstride;
             else if ( j-1 >= 0)
-              idx2 = idx - 3*vstride/dim;
+              idx2 = idx - normalvstride;
           }
           ptrnormals[idx] = ptrnormals[idx2];
           ptrnormals[idx+1] = ptrnormals[idx2+1];
@@ -1121,32 +1204,34 @@ sogl_render_nurbs_surface(SoAction * action, SoShape * shape,
     GLUWrapper()->gluNurbsSurface(nurbsrenderer,
                                   numuknot, (GLfloat*) uknotvec,
                                   numvknot, (GLfloat*) vknotvec,
-                                  3*ustride/dim, 3 * vstride/dim, ptrnormals,
+                                  normalustride, normalvstride, ptrnormals,
                                   numuknot - numuctrlpts, numvknot - numvctrlpts,
                                   GL_MAP2_NORMAL);
   }
 
-  SbBool okcheckelem =
-    state->isElementEnabled(SoMultiTextureEnabledElement::getClassStackIndex());
-
-  if (!okcheckelem || (SoMultiTextureEnabledElement::get(state, 0))) {
-    const SoMultiTextureCoordinateElement * tc =
-      SoMultiTextureCoordinateElement::getInstance(state);
-    if (numsctrlpts && numtctrlpts && numsknot && numtknot &&
-        (tc->getType() == SoMultiTextureCoordinateElement::EXPLICIT) &&
-        tc->getNum()) {
+  if (textureenabled) {
+    if (useexplicittexcoords) {
       int texdim = tc->is2D() ? 2 : 4;
       GLfloat * texptr = tc->is2D() ?
         (GLfloat*) tc->getArrayPtr2() :
         (GLfloat*) tc->getArrayPtr4();
 
       // copy indexed texcoords into temporary array
-      if (numtexcoordindex && texcoordindex) {
+      if (numtexcoordindex > 0) {
         SbList <float> * tmptexcoordlist = sogl_get_tmptexcoordlist();
         tmptexcoordlist->truncate(0);
         for (int i = 0; i < numtexcoordindex; i++) {
-          for (int j = 0; j < texdim; j++) {
-            tmptexcoordlist->append(texptr[texcoordindex[i]*texdim+j]);
+          if (tc->is2D()) {
+            const SbVec2f & texcoord = tc->get2(0, texcoordindex[i]);
+            tmptexcoordlist->append(texcoord[0]);
+            tmptexcoordlist->append(texcoord[1]);
+          }
+          else {
+            const SbVec4f & texcoord = tc->get4(0, texcoordindex[i]);
+            tmptexcoordlist->append(texcoord[0]);
+            tmptexcoordlist->append(texcoord[1]);
+            tmptexcoordlist->append(texcoord[2]);
+            tmptexcoordlist->append(texcoord[3]);
           }
         }
         texptr = (float*) tmptexcoordlist->getArrayPtr();
@@ -1302,6 +1387,13 @@ sogl_render_nurbs_curve(SoAction * action, SoShape * shape,
   const SoCoordinateElement * coords =
     SoCoordinateElement::getInstance(state);
 
+  if (!sogl_validate_nurbs_curve(numctrlpts, coords->getNum(),
+                                 numcoordindex, coordindex)) return;
+
+  const int dim = coords->is3D() ? 3 : 4;
+  if (numctrlpts > INT_MAX / dim) return;
+  if (numcoordindex > INT_MAX / dim) return;
+
   GLUWrapper()->gluNurbsProperty(nurbsrenderer, (GLenum) GLU_DISPLAY_MODE, (GLfloat) (drawaspoints ? GLU_POINT : GLU_LINE));
   if (GLUWrapper()->versionMatchesAtLeast(1, 3, 0)) {
     // Should not set mode if GLU version is < 1.3, as NURBS_RENDERER
@@ -1338,19 +1430,27 @@ sogl_render_nurbs_curve(SoAction * action, SoShape * shape,
                                           viewport);
   }
 
-  int dim = coords->is3D() ? 3 : 4;
-
   GLfloat * ptr = coords->is3D() ?
     (GLfloat *)coords->getArrayPtr3() :
     (GLfloat *)coords->getArrayPtr4();
 
   // just copy indexed control points into a linear array
-  if (numcoordindex && coordindex) {
+  if (numcoordindex >= 0) {
     SbList <float> * tmpcoordlist = sogl_get_tmpcoordlist();
     tmpcoordlist->truncate(0);
     for (int i = 0; i < numcoordindex; i++) {
-      for (int j = 0; j < dim; j++) {
-        tmpcoordlist->append(ptr[coordindex[i]*dim+j]);
+      if (coords->is3D()) {
+        const SbVec3f & coord = coords->get3(coordindex[i]);
+        tmpcoordlist->append(coord[0]);
+        tmpcoordlist->append(coord[1]);
+        tmpcoordlist->append(coord[2]);
+      }
+      else {
+        const SbVec4f & coord = coords->get4(coordindex[i]);
+        tmpcoordlist->append(coord[0]);
+        tmpcoordlist->append(coord[1]);
+        tmpcoordlist->append(coord[2]);
+        tmpcoordlist->append(coord[3]);
       }
     }
     ptr = (float*) tmpcoordlist->getArrayPtr();

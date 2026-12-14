@@ -211,17 +211,26 @@ SoIndexedNurbsSurface::computeBBox(SoAction * action,
   const SoCoordinateElement * coordelem =
     SoCoordinateElement::getInstance(state);
 
-  const int num = this->coordIndex.getNum();
-  const int32_t * idxptr = this->coordIndex.getValues(0);
+  int numctrlpts;
+  const int numindices = this->coordIndex.getNum();
+  const int32_t * idxptr =
+    numindices > 0 ? this->coordIndex.getValues(0) : NULL;
 
   box.makeEmpty();
+  if (!sogl_validate_nurbs_surface(this->numUControlPoints.getValue(),
+                                   this->numVControlPoints.getValue(),
+                                   coordelem->getNum(),
+                                   numindices, idxptr,
+                                   numctrlpts)) return;
+  assert(numctrlpts <= numindices);
+
   SbVec3f acccenter(0.0f, 0.0f, 0.0f);
   SbVec3f tmp3D;
 
   if (coordelem->is3D()) {
     const SbVec3f * coords = coordelem->getArrayPtr3();
     assert(coords);
-    for (int i = 0; i < num; i++) {
+    for (int i = 0; i < numindices; i++) {
       tmp3D = coords[idxptr[i]];
       box.extendBy(tmp3D);
       acccenter += tmp3D;
@@ -230,13 +239,13 @@ SoIndexedNurbsSurface::computeBBox(SoAction * action,
   else {
     const SbVec4f * coords = coordelem->getArrayPtr4();
     assert(coords);
-    for (int i = 0; i< num; i++) {
+    for (int i = 0; i< numindices; i++) {
       coords[idxptr[i]].getReal(tmp3D);
       box.extendBy(tmp3D);
       acccenter += tmp3D;
     }
   }
-  if (num) center = acccenter / float(num);
+  if (numindices) center = acccenter / float(numindices);
 }
 
 // Doc in superclass.
@@ -436,3 +445,97 @@ SoIndexedNurbsSurfaceP::doNurbs(SoAction * action, const SbBool glrender)
 
 #undef PRIVATE
 #undef PUBLIC
+
+#ifdef COIN_TEST_SUITE
+
+#include <climits>
+#include <Inventor/SbViewportRegion.h>
+#include <Inventor/actions/SoGetBoundingBoxAction.h>
+#include <Inventor/nodes/SoCoordinate3.h>
+#include <Inventor/nodes/SoIndexedNurbsCurve.h>
+#include <Inventor/nodes/SoNurbsCurve.h>
+#include <Inventor/nodes/SoNurbsSurface.h>
+#include <Inventor/nodes/SoSeparator.h>
+
+static SbBox3f
+get_nurbs_test_bounding_box(SoNode * shape)
+{
+  const SbVec3f points[] = {
+    SbVec3f(-1.0f, -2.0f, -3.0f),
+    SbVec3f(4.0f, -2.0f, -3.0f),
+    SbVec3f(-1.0f, 5.0f, -3.0f),
+    SbVec3f(-1.0f, -2.0f, 6.0f)
+  };
+
+  SoRefPtr<SoSeparator> root(new SoSeparator);
+  SoCoordinate3 * coordinates = new SoCoordinate3;
+  coordinates->point.setValues(0, 4, points);
+  root->addChild(coordinates);
+  root->addChild(shape);
+
+  SoGetBoundingBoxAction action(SbViewportRegion(100, 100));
+  action.apply(root.get());
+  return action.getBoundingBox();
+}
+
+BOOST_AUTO_TEST_CASE(valid_nurbs_control_points_keep_their_bounds)
+{
+  SoIndexedNurbsSurface * surface = new SoIndexedNurbsSurface;
+  const int32_t indices[] = { 0, 1, 2, 3 };
+  surface->numUControlPoints = 2;
+  surface->numVControlPoints = 2;
+  surface->coordIndex.setValues(0, 4, indices);
+
+  const SbBox3f box = get_nurbs_test_bounding_box(surface);
+  BOOST_CHECK(!box.isEmpty());
+  BOOST_CHECK(box.getMin() == SbVec3f(-1.0f, -2.0f, -3.0f));
+  BOOST_CHECK(box.getMax() == SbVec3f(4.0f, 5.0f, 6.0f));
+}
+
+BOOST_AUTO_TEST_CASE(indexed_nurbs_rejects_invalid_indices)
+{
+  SoIndexedNurbsCurve * negative = new SoIndexedNurbsCurve;
+  const int32_t negativeindices[] = { 0, -1 };
+  negative->numControlPoints = 2;
+  negative->coordIndex.setValues(0, 2, negativeindices);
+  BOOST_CHECK(get_nurbs_test_bounding_box(negative).isEmpty());
+
+  SoIndexedNurbsCurve * huge = new SoIndexedNurbsCurve;
+  const int32_t hugeindices[] = { 0, INT_MAX };
+  huge->numControlPoints = 2;
+  huge->coordIndex.setValues(0, 2, hugeindices);
+  BOOST_CHECK(get_nurbs_test_bounding_box(huge).isEmpty());
+
+  SoIndexedNurbsSurface * equalcount = new SoIndexedNurbsSurface;
+  const int32_t equalcountindices[] = { 0, 1, 2, 4 };
+  equalcount->numUControlPoints = 2;
+  equalcount->numVControlPoints = 2;
+  equalcount->coordIndex.setValues(0, 4, equalcountindices);
+  BOOST_CHECK(get_nurbs_test_bounding_box(equalcount).isEmpty());
+
+  SoIndexedNurbsSurface * insufficient = new SoIndexedNurbsSurface;
+  const int32_t insufficientindices[] = { 0, 1, 2, 3 };
+  insufficient->numUControlPoints = 3;
+  insufficient->numVControlPoints = 2;
+  insufficient->coordIndex.setValues(0, 4, insufficientindices);
+  BOOST_CHECK(get_nurbs_test_bounding_box(insufficient).isEmpty());
+}
+
+BOOST_AUTO_TEST_CASE(nonindexed_nurbs_rejects_invalid_counts)
+{
+  SoNurbsCurve * curve = new SoNurbsCurve;
+  curve->numControlPoints = 5;
+  BOOST_CHECK(get_nurbs_test_bounding_box(curve).isEmpty());
+
+  SoNurbsSurface * oversized = new SoNurbsSurface;
+  oversized->numUControlPoints = 3;
+  oversized->numVControlPoints = 2;
+  BOOST_CHECK(get_nurbs_test_bounding_box(oversized).isEmpty());
+
+  SoNurbsSurface * surface = new SoNurbsSurface;
+  surface->numUControlPoints = INT_MAX;
+  surface->numVControlPoints = 2;
+  BOOST_CHECK(get_nurbs_test_bounding_box(surface).isEmpty());
+}
+
+#endif // COIN_TEST_SUITE
