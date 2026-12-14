@@ -176,10 +176,15 @@ SoIndexedNurbsCurve::computeBBox(SoAction * action,
   const SoCoordinateElement * coordelem =
     SoCoordinateElement::getInstance(state);
 
-  int num = this->numControlPoints.getValue();
+  const int num = this->numControlPoints.getValue();
+  const int numindices = this->coordIndex.getNum();
+  const int32_t * indices =
+    numindices > 0 ? this->coordIndex.getValues(0) : NULL;
+  box.makeEmpty();
+  if (!sogl_validate_nurbs_curve(num, coordelem->getNum(),
+                                 numindices, indices)) return;
 
   SbVec3f acccenter(0.0f, 0.0f, 0.0f);
-  box.makeEmpty();
   SbVec3f tmp3D;
   if (coordelem->is3D()) {
     const SbVec3f * coords = coordelem->getArrayPtr3();
@@ -370,14 +375,16 @@ SoIndexedNurbsCurveP::doNurbs(SoAction * action,
     }
   }
 
+  const int numindices = PUBLIC(this)->coordIndex.getNum();
+  const int32_t * indices =
+    numindices > 0 ? PUBLIC(this)->coordIndex.getValues(0) : NULL;
   sogl_render_nurbs_curve(action, PUBLIC(this), this->nurbsrenderer,
                           PUBLIC(this)->numControlPoints.getValue(),
                           PUBLIC(this)->knotVector.getValues(0),
                           PUBLIC(this)->knotVector.getNum(),
                           glrender,
                           drawaspoints,
-                          PUBLIC(this)->coordIndex.getNum(),
-                          PUBLIC(this)->coordIndex.getValues(0));
+                          numindices, indices);
 }
 
 #undef PRIVATE
