@@ -322,6 +322,11 @@ ScXMLDocument::readXMLData(cc_xml_doc * xmldoc)
 {
   // get a handle on the root element
   cc_xml_elt * root = cc_xml_doc_get_root(xmldoc);
+  if (unlikely(!root)) {
+    SoDebugError::post("ScXMLDocument::readXMLData",
+                       "expected root to be an <scxml> element, but the document is empty");
+    return NULL;
+  }
   if (unlikely(strcmp(cc_xml_elt_get_type(root), "scxml") != 0)) {
     SoDebugError::post("ScXMLDocument::readXMLData",
                        "expected root to be an <scxml> element, not '%s'",

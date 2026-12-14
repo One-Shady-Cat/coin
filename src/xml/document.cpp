@@ -448,9 +448,11 @@ cc_xml_doc_read_file_x(cc_xml_doc * doc, const char * path)
     doc->root = NULL;
   }
 
-  if (!doc->parser) {
-    cc_xml_doc_create_parser_x(doc);
+  if (doc->parser) {
+    cc_xml_doc_delete_parser_x(doc);
   }
+  doc->parsestack.truncate(0);
+  cc_xml_doc_create_parser_x(doc);
 
   FILE * fp = fopen(path, "rb");
   if (!fp) {
@@ -468,12 +470,27 @@ cc_xml_doc_read_file_x(cc_xml_doc * doc, const char * path)
     void * buf = XML_GetBuffer(doc->parser, 8192);
     assert(buf);
     int bytes = static_cast<int>(fread(buf, 1, 8192, fp));
+    if (ferror(fp) || (bytes == 0 && !feof(fp))) {
+      error = TRUE;
+      break;
+    }
     final = feof(fp);
     XML_Status status = XML_ParseBuffer(doc->parser, bytes, final);
-    if (status != XML_STATUS_OK) { cc_xml_doc_handle_parse_error(doc); }
+    if (status != XML_STATUS_OK) {
+      cc_xml_doc_handle_parse_error(doc);
+      error = TRUE;
+    }
   }
 
   fclose(fp);
+
+  cc_xml_doc_delete_parser_x(doc);
+  doc->parsestack.truncate(0);
+
+  if (error && doc->root) {
+    cc_xml_elt_delete_x(doc->root);
+    doc->root = NULL;
+  }
 
   cc_xml_doc_set_filename_x(doc, path);
 
