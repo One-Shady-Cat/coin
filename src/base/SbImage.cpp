@@ -63,6 +63,9 @@
 
 #include <cstring>
 #include <cstdlib>
+#include <climits>
+#include <limits>
+#include <stdexcept>
 
 #include <Inventor/SbVec2s.h>
 #include <Inventor/SbVec3s.h>
@@ -188,6 +191,35 @@ SbList <SbImageP::ReadImageCBData> * SbImageP::readimagecallbacks = NULL;
 //////////////////////////////////////////////////////////////////////////
 
 #define PRIVATE(image) ((image)->pimpl)
+
+static size_t
+sbimage_checked_multiply(const size_t lhs, const size_t rhs)
+{
+  if (rhs && lhs > std::numeric_limits<size_t>::max() / rhs) {
+    throw std::length_error("SbImage dimensions overflow");
+  }
+  return lhs * rhs;
+}
+
+static size_t
+sbimage_buffer_size(const SbVec3s & size, const int bytesperpixel)
+{
+  if (size[0] < 0 || size[1] < 0 || size[2] < 0 || bytesperpixel < 0) {
+    throw std::length_error("SbImage dimensions must be nonnegative");
+  }
+
+  size_t buffersize = static_cast<size_t>(size[0]);
+  buffersize = sbimage_checked_multiply(buffersize,
+                                        static_cast<size_t>(size[1]));
+  buffersize = sbimage_checked_multiply(
+    buffersize, static_cast<size_t>(size[2] == 0 ? 1 : size[2]));
+  buffersize = sbimage_checked_multiply(
+    buffersize, static_cast<size_t>(bytesperpixel));
+  if (buffersize > std::numeric_limits<size_t>::max() - 3) {
+    throw std::length_error("SbImage aligned size overflow");
+  }
+  return buffersize;
+}
 
 /*!
   Default constructor.
@@ -344,10 +376,10 @@ void
 SbImage::setValue(const SbVec3s & size, const int bytesperpixel,
                   const unsigned char * bytes)
 {
+  const size_t buffersize = sbimage_buffer_size(size, bytesperpixel);
   PRIVATE(this)->writeLock();
   PRIVATE(this)->schedulename = "";
   PRIVATE(this)->schedulecb = NULL;
-  size_t buffersize = size_t(size[0]) * size_t(size[1]) * size_t(size[2] == 0 ? 1 : size[2]) * size_t(bytesperpixel);
   if (PRIVATE(this)->bytes && PRIVATE(this)->datatype == SbImageP::INTERNAL_DATA) {
     // check for special case where we don't have to reallocate
     if (bytes && (size == PRIVATE(this)->size) && (bytesperpixel == PRIVATE(this)->bpp)) {
@@ -362,12 +394,19 @@ SbImage::setValue(const SbVec3s & size, const int bytesperpixel,
   if (buffersize) {
     // Align buffers because the binary file format has the data aligned
     // (simplifies export code in SoSFImage).
-    size_t alignedbuffersize = ((buffersize + 3) / 4) * 4;
-    PRIVATE(this)->bytes = new unsigned char[alignedbuffersize];
+    const size_t alignedbuffersize = ((buffersize + 3) / 4) * 4;
+    try {
+      PRIVATE(this)->bytes = new unsigned char[alignedbuffersize];
+    }
+    catch (...) {
+      PRIVATE(this)->size.setValue(0, 0, 0);
+      PRIVATE(this)->bpp = 0;
+      PRIVATE(this)->writeUnlock();
+      throw;
+    }
     PRIVATE(this)->datatype = SbImageP::INTERNAL_DATA;
-
     if (bytes) {
-      // Important: don't copy buffersize num bytes here!
+      // Important: don't copy alignedbuffersize num bytes here!
       (void)memcpy(PRIVATE(this)->bytes, bytes, buffersize);
     }
   }
@@ -751,6 +790,16 @@ BOOST_AUTO_TEST_CASE(copyConstruct)
     BOOST_CHECK_MESSAGE(foo.getValue(tmp1,tmp2)[i]==sizeof(buf)-bar.getValue(tmp1,tmp2)[i],"Error after changing second buffer");
   }
 
+}
+
+BOOST_AUTO_TEST_CASE(rejectsOverflowingDimensions)
+{
+  SbImage image;
+  BOOST_REQUIRE_THROW(image.setValue(SbVec3s(SHRT_MAX, SHRT_MAX, SHRT_MAX),
+                                             INT_MAX, NULL),
+                      std::length_error);
+  BOOST_CHECK_MESSAGE(!image.hasData(),
+                      "overflowing dimensions changed the image");
 }
 #endif //COIN_TEST_SUITE
 

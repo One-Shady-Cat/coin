@@ -46,6 +46,10 @@
 
 #include "shared.h"
 
+#include <cerrno>
+#include <climits>
+#include <cstdlib>
+
 #include <Inventor/SbMatrix.h>
 #include <Inventor/SbName.h>
 #include <Inventor/SbPlane.h>
@@ -87,6 +91,72 @@
 
 #include "tidbitsp.h"
 #include "SbBasicP.h"
+
+// *************************************************************************
+
+static size_t
+sosfimage_input_limit(const char * name,
+                      const size_t defaultvalue,
+                      const size_t maximumvalue)
+{
+  const char * value = coin_getenv(name);
+  if (!value || !value[0]) return defaultvalue;
+
+  char * endptr = NULL;
+  errno = 0;
+  const unsigned long parsed = strtoul(value, &endptr, 10);
+  if (errno || endptr == value || *endptr != '\0' ||
+      parsed == 0 || parsed > maximumvalue) {
+    return defaultvalue;
+  }
+  return static_cast<size_t>(parsed);
+}
+
+SbBool
+sosfimage_validate_input(const short * dimensions,
+                         const int numdimensions,
+                         const int components,
+                         size_t & buffersize)
+{
+  const size_t maximumdimension = sosfimage_input_limit(
+    "COIN_MAXIMUM_INLINE_IMAGE_DIMENSION", SHRT_MAX, SHRT_MAX);
+  const size_t maximumpixels = sosfimage_input_limit(
+    "COIN_MAXIMUM_INLINE_IMAGE_PIXELS", size_t(64) * 1024 * 1024,
+    size_t(64) * 1024 * 1024);
+  const size_t maximumbytes = sosfimage_input_limit(
+    "COIN_MAXIMUM_INLINE_IMAGE_BYTES", size_t(256) * 1024 * 1024,
+    size_t(256) * 1024 * 1024);
+
+  buffersize = 0;
+  if (components < 0 || components > 4) return FALSE;
+
+  SbBool haszero = components == 0;
+  SbBool hasnonzero = components != 0;
+  for (int i = 0; i < numdimensions; ++i) {
+    if (dimensions[i] < 0 ||
+        static_cast<size_t>(dimensions[i]) > maximumdimension) {
+      return FALSE;
+    }
+    haszero = haszero || dimensions[i] == 0;
+    hasnonzero = hasnonzero || dimensions[i] != 0;
+  }
+
+  // Preserve the established empty-image representation: all values zero.
+  if (haszero) return hasnonzero ? FALSE : TRUE;
+
+  size_t numpixels = 1;
+  for (int i = 0; i < numdimensions; ++i) {
+    const size_t dimension = static_cast<size_t>(dimensions[i]);
+    if (numpixels > maximumpixels / dimension) return FALSE;
+    numpixels *= dimension;
+  }
+  if (numpixels > maximumbytes / static_cast<size_t>(components)) {
+    return FALSE;
+  }
+
+  buffersize = numpixels * static_cast<size_t>(components);
+  return TRUE;
+}
 
 // *************************************************************************
 
