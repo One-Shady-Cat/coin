@@ -523,6 +523,19 @@ CHUNK_DECL(LoadMapUOffset);
 CHUNK_DECL(LoadMapVOffset);
 static int coin_debug_3ds();
 
+static void
+cleanupCurrentObject(Context *con)
+{
+  delete[] con->vertexList;
+  con->vertexList = NULL;
+  delete[] con->faceList;
+  con->faceList = NULL;
+  for (int i=con->faceGroupList.getLength()-1; i>=0; i--) {
+    delete con->faceGroupList[i];
+    con->faceGroupList.removeFast(i);
+  }
+}
+
 static SbBool
 read3dsFile(SoStream *in, SoSeparator *&root,
             int appendNormals, float creaseAngle,
@@ -677,12 +690,20 @@ read3dsFile(SoStream *in, SoSeparator *&root,
     return; \
  \
   uint32_t size; \
-  con->s >> size;
+  con->s >> size; \
+  if (con->s.isBad() || size < 6) { \
+    con->s.setBadBit(); \
+    return; \
+  }
 
 #define FULLHEADER \
   HEADER \
-  uint32_t cpos = static_cast<uint32_t>(con->s.getPos()); \
-  uint32_t stopPos = cpos + size - 6;
+  size_t cpos = con->s.getPos(); \
+  if (static_cast<size_t>(size - 6) > static_cast<size_t>(-1) - cpos) { \
+    con->s.setBadBit(); \
+    return; \
+  } \
+  size_t stopPos = cpos + size - 6;
 
 
 
@@ -832,6 +853,11 @@ CHUNK(LoadNTriObject)
     case PROC_NAME:         SkipChunk(con); break;
     case PROC_DATA:         SkipChunk(con); break;
   )
+
+  if (con->s.isBad()) {
+    cleanupCurrentObject(con);
+    return;
+  }
 
   // debug info
   if (coin_debug_3ds() >= 3)
@@ -999,14 +1025,7 @@ CHUNK(LoadNTriObject)
   }
 
   // clean up memory
-  delete[] con->vertexList;
-  con->vertexList = NULL;
-  delete[] con->faceList;
-  con->faceList = NULL;
-  for (int j=con->faceGroupList.getLength()-1; j>=0; j--) {
-    delete con->faceGroupList[j];
-    con->faceGroupList.removeFast(j);
-  }
+  cleanupCurrentObject(con);
 }
 
 
@@ -1024,8 +1043,13 @@ CHUNK(LoadPointArray)
   uint16_t num;
   con->s >> num;
 
+  const uint32_t requiredSize = 8u + static_cast<uint32_t>(num) * 12u;
+  if (con->s.isBad() || size < requiredSize || con->vertexList != NULL) {
+    con->s.setBadBit();
+    return;
+  }
+
   // alloc memory for Vertices
-  assert(con->vertexList == NULL && "Forgot to free memory.");
   con->vertexList = new Vertex[num];
   con->numVertices = num;
 
@@ -1035,6 +1059,7 @@ CHUNK(LoadPointArray)
     con->s >> x;
     con->s >> y;
     con->s >> z;
+    if (con->s.isBad()) return;
     con->vertexList[i].point = SbVec3f(x,z,-y); // 3ds has different
         //coordinate system. Z is up, and Y goes into the scene.
   }
@@ -1054,8 +1079,13 @@ CHUNK(LoadFaceArray)
   uint16_t num;
   con->s >> num;
 
+  const uint32_t requiredSize = 8u + static_cast<uint32_t>(num) * 8u;
+  if (con->s.isBad() || size < requiredSize || con->faceList != NULL) {
+    con->s.setBadBit();
+    return;
+  }
+
   // alloc memory for Faces
-  assert(con->faceList == NULL && "Forgot to free memory.");
   con->faceList = new Face[num];
   con->numFaces = num;
 
@@ -1068,7 +1098,6 @@ CHUNK(LoadFaceArray)
   // make sure vertices are present yet
   if (num > 0) {
     if (con->vertexList == NULL) {
-      assert(FALSE && "Vertex list not present.");
       con->s.setBadBit();
       return;
     }
@@ -1083,6 +1112,12 @@ CHUNK(LoadFaceArray)
     con->s >> c;
     con->s >> flags; // STUB: decode flags (edge visibility and texture
                      // wrapping, but first get idea what's the flags meaning)
+    if (con->s.isBad()) return;
+    if (a >= con->numVertices || b >= con->numVertices ||
+        c >= con->numVertices) {
+      con->s.setBadBit();
+      return;
+    }
     if (flags != 7 && coin_debug_3ds() >= 2)
       SoDebugError::postWarning("LoadFaceArray",
                                 "Non-standard face flags: %x, investigate it.\n", flags);
@@ -1206,16 +1241,19 @@ CHUNK(LoadTexVerts)
     SoDebugError::postInfo("LoadTexVerts",
                            "Begin");
 
-  con->textureCoordsFound = TRUE;
-
-  // number of faces
+  // number of texture coordinates
   uint16_t num;
   con->s >> num;
+
+  const uint32_t requiredSize = 8u + static_cast<uint32_t>(num) * 8u;
+  if (con->s.isBad() || size < requiredSize || num > con->numVertices) {
+    con->s.setBadBit();
+    return;
+  }
 
   // make sure vertices are present yet
   if (num > 0) {
     if (con->vertexList == NULL) {
-      assert(FALSE && "Vertex list not present.");
       con->s.setBadBit();
       return;
     }
@@ -1227,8 +1265,10 @@ CHUNK(LoadTexVerts)
   for (int i=0; i<num; i++) {
     con->s >> u;
     con->s >> v;
+    if (con->s.isBad()) return;
     con->vertexList[i].texturePoint = SbVec2f(u,v);
   }
+  con->textureCoordsFound = TRUE;
 }
 
 
