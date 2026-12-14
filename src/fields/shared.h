@@ -62,10 +62,17 @@ class SoOutput;
 
 #include <Inventor/SbBasic.h>
 
+#include <cstddef>
+
 // *************************************************************************
 
 SbBool sosfbool_read_value(SoInput * in, SbBool & val);
 void sosfbool_write_value(SoOutput * out, SbBool val);
+
+SbBool sosfimage_validate_input(const short * dimensions,
+                                int numdimensions,
+                                int components,
+                                size_t & buffersize);
 
 void sosffloat_write_value(SoOutput * out, float val);
 void sosfdouble_write_value(SoOutput * out, double val);

@@ -252,6 +252,9 @@
 
   Texture control related:
 
+  \li \ref COIN_MAXIMUM_INLINE_IMAGE_BYTES
+  \li \ref COIN_MAXIMUM_INLINE_IMAGE_DIMENSION
+  \li \ref COIN_MAXIMUM_INLINE_IMAGE_PIXELS
   \li \ref COIN_MAXIMUM_TEXTURE2_SIZE
   \li \ref COIN_MAXIMUM_TEXTURE3_SIZE
   \li \ref COIN_TEX2_ANISOTROPIC_LIMIT
@@ -444,6 +447,9 @@ EnvironmentVariable COIN_GLX_PIXMAP_DIRECT_RENDERING;
 EnvironmentVariable COIN_GL_DISABLE_VBO;
 EnvironmentVariable COIN_GL_NO_CURRENT_CONTEXT_CHECK;
 EnvironmentVariable COIN_HANDLE_STACK_OVERFLOW;
+EnvironmentVariable COIN_MAXIMUM_INLINE_IMAGE_BYTES;
+EnvironmentVariable COIN_MAXIMUM_INLINE_IMAGE_DIMENSION;
+EnvironmentVariable COIN_MAXIMUM_INLINE_IMAGE_PIXELS;
 EnvironmentVariable COIN_MAXIMUM_TEXTURE2_SIZE;
 EnvironmentVariable COIN_MAXIMUM_TEXTURE3_SIZE;
 EnvironmentVariable COIN_NESTED_CACHING;
@@ -1091,6 +1097,42 @@ EnvironmentVariable WINDIR;
   generate mipmaps, otherwise use a fast internal routine to generate them.
   Use of GL_SGIS_generate_mipmap is not enabled by default since we suspect
   some ATi drivers have problems with this extension.
+
+  \ingroup coin_envvars
+*/
+
+/*!
+  \var EnvironmentVariable COIN_MAXIMUM_INLINE_IMAGE_BYTES
+
+  Limits decoded bytes accepted from an inline SoSFImage or SoSFImage3.
+  The default and maximum value is 268435456. A positive decimal value can
+  lower the limit; zero, malformed, or larger values use the default.
+
+  \sa COIN_MAXIMUM_INLINE_IMAGE_DIMENSION, COIN_MAXIMUM_INLINE_IMAGE_PIXELS
+
+  \ingroup coin_envvars
+*/
+
+/*!
+  \var EnvironmentVariable COIN_MAXIMUM_INLINE_IMAGE_DIMENSION
+
+  Limits each dimension accepted from an inline SoSFImage or SoSFImage3.
+  The default and maximum value is 32767. A positive decimal value can lower
+  the limit; zero, malformed, or larger values use the default.
+
+  \sa COIN_MAXIMUM_INLINE_IMAGE_BYTES, COIN_MAXIMUM_INLINE_IMAGE_PIXELS
+
+  \ingroup coin_envvars
+*/
+
+/*!
+  \var EnvironmentVariable COIN_MAXIMUM_INLINE_IMAGE_PIXELS
+
+  Limits pixels accepted from an inline SoSFImage or SoSFImage3. The default
+  and maximum value is 67108864. A positive decimal value can lower the
+  limit; zero, malformed, or larger values use the default.
+
+  \sa COIN_MAXIMUM_INLINE_IMAGE_BYTES, COIN_MAXIMUM_INLINE_IMAGE_DIMENSION
 
   \ingroup coin_envvars
 */

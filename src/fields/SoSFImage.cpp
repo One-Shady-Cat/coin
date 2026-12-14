@@ -120,6 +120,7 @@
 #include "coindefs.h"
 
 #include <cstdlib> // free()
+#include <new>
 
 #include <Inventor/SoInput.h>
 #include <Inventor/SoOutput.h>
@@ -128,6 +129,7 @@
 #include <Inventor/errors/SoDebugError.h>
 
 #include "fields/SoSubFieldP.h"
+#include "fields/shared.h"
 
 // *************************************************************************
 
@@ -210,16 +212,9 @@ SoSFImage::readValue(SoInput * in)
 
   // Note: empty images (dimensions 0x0x0) are allowed.
 
-  if (size[0] < 0 || size[1] < 0 || nc < 0 || nc > 4) {
-    SoReadError::post(in, "Invalid image specification %dx%dx%d",
-                      size[0], size[1], nc);
-    return FALSE;
-  }
-
-  int buffersize = int(size[0]) * int(size[1]) * nc;
-
-  if (buffersize == 0 &&
-      (size[0] != 0 || size[1] != 0 || nc != 0)) {
+  const short dimensions[] = { size[0], size[1] };
+  size_t buffersize;
+  if (!sosfimage_validate_input(dimensions, 2, nc, buffersize)) {
     SoReadError::post(in, "Invalid image specification %dx%dx%d",
                       size[0], size[1], nc);
     return FALSE;
@@ -236,18 +231,25 @@ SoSFImage::readValue(SoInput * in)
   }
 
   // allocate image data and get new pointer back
-  PRIVATE(this)->image->setValue(size, nc, NULL);
+  try {
+    PRIVATE(this)->image->setValue(size, nc, NULL);
+  }
+  catch (const std::bad_alloc &) {
+    SoReadError::post(in, "Could not allocate image data");
+    return FALSE;
+  }
   unsigned char * pixblock = PRIVATE(this)->image->getValue(size, nc);
 
   // The binary image format of 2.1 and later tries to be less
   // wasteful when storing images.
   if (in->isBinary() && in->getIVVersion() >= 2.1f) {
-    if (!in->readBinaryArray(pixblock, buffersize)) {
+    const int inputbuffersize = static_cast<int>(buffersize);
+    if (!in->readBinaryArray(pixblock, inputbuffersize)) {
       SoReadError::post(in, "Premature end of file");
       return FALSE;
     }
     // images are padded to a 4-byte alignment
-    int padsize = ((buffersize + 3) / 4) * 4 - buffersize;
+    int padsize = ((inputbuffersize + 3) / 4) * 4 - inputbuffersize;
     if (padsize) {
       unsigned char pads[3]; // pad is at most 3 bytes
       if (!in->readBinaryArray(pads, padsize)) {
@@ -258,7 +260,8 @@ SoSFImage::readValue(SoInput * in)
   }
   else {
     int byte = 0;
-    int numpixels = int(size[0]) * int(size[1]);
+    const int numpixels = static_cast<int>(buffersize /
+                                           static_cast<size_t>(nc));
     for (int i = 0; i < numpixels; i++) {
       unsigned int l;
       if (!in->read(l)) {
@@ -604,6 +607,35 @@ BOOST_AUTO_TEST_CASE(initialized)
                       "SoSFImage class not initialized");
   BOOST_CHECK_MESSAGE(field.getTypeId() != SoType::badType(),
                       "missing class initialization");
+}
+
+BOOST_AUTO_TEST_CASE(inlineImageSizeLimits)
+{
+  SoSFImage field;
+  static const char * filters[] = { "Invalid image specification", NULL };
+  TestSuite::PushMessageSuppressFilters(filters);
+  BOOST_CHECK_MESSAGE(!field.set("32767 32767 4"),
+                      "accepted an oversized inline image");
+  TestSuite::PopMessageSuppressFilters();
+
+  BOOST_REQUIRE_MESSAGE(field.set("2 1 3 0x010203 0x040506"),
+                        "rejected a valid inline image");
+  SbVec2s size;
+  int components;
+  const unsigned char * pixels = field.getValue(size, components);
+  BOOST_CHECK_EQUAL(size[0], 2);
+  BOOST_CHECK_EQUAL(size[1], 1);
+  BOOST_CHECK_EQUAL(components, 3);
+  BOOST_CHECK_EQUAL(pixels[0], 1);
+  BOOST_CHECK_EQUAL(pixels[5], 6);
+
+  BOOST_REQUIRE_MESSAGE(field.set("0 0 0"),
+                        "rejected an empty inline image");
+  pixels = field.getValue(size, components);
+  BOOST_CHECK_EQUAL(size[0], 0);
+  BOOST_CHECK_EQUAL(size[1], 0);
+  BOOST_CHECK_EQUAL(components, 0);
+  BOOST_CHECK_MESSAGE(pixels == NULL, "empty image retained pixel data");
 }
 
 #endif // COIN_TEST_SUITE
