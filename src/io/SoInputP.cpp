@@ -35,10 +35,53 @@
 #include "config.h"
 #endif // HAVE_CONFIG_H
 
+#include <cerrno>
+#include <cstdlib>
+
 #include <Inventor/SoInput.h>
+#include <Inventor/C/tidbits.h>
 
 #include "io/SoInputP.h"
 #include "io/SoInput_FileInfo.h"
+
+// *************************************************************************
+
+// Keep this ceiling conservative: every nested object retains several native
+// parser frames until its complete subtree has been read.
+static const int SOINPUT_MAXIMUM_READ_DEPTH = 128;
+
+int
+SoInputP::getMaximumReadDepth(void)
+{
+  const char * env = coin_getenv("COIN_SOINPUT_MAXIMUM_NESTING_DEPTH");
+  if (env) {
+    char * endptr = NULL;
+    errno = 0;
+    const long value = strtol(env, &endptr, 10);
+    if (errno == 0 && endptr != env && *endptr == '\0' &&
+        value > 0 && value <= SOINPUT_MAXIMUM_READ_DEPTH) {
+      return static_cast<int>(value);
+    }
+  }
+  return SOINPUT_MAXIMUM_READ_DEPTH;
+}
+
+SbBool
+SoInputP::pushReadDepth(SoInput * input)
+{
+  SoInputP * pimpl = input->pimpl;
+  if (pimpl->readdepth >= pimpl->maximumreaddepth) return FALSE;
+  ++pimpl->readdepth;
+  return TRUE;
+}
+
+void
+SoInputP::popReadDepth(SoInput * input)
+{
+  SoInputP * pimpl = input->pimpl;
+  assert(pimpl->readdepth > 0);
+  --pimpl->readdepth;
+}
 
 // *************************************************************************
 

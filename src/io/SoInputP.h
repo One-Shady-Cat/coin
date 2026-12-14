@@ -51,10 +51,15 @@ public:
   SoInputP(SoInput * owner) {
     this->owner = owner;
     this->usingstdin = FALSE;
+    this->readdepth = 0;
+    this->maximumreaddepth = SoInputP::getMaximumReadDepth();
   }
 
   static SbBool debug(void);
   static SbBool debugBinary(void);
+
+  static SbBool pushReadDepth(SoInput * input);
+  static void popReadDepth(SoInput * input);
 
   SoInput_FileInfo * getTopOfStackPopOnEOF(void);
 
@@ -70,7 +75,11 @@ public:
   SbHash<const char *, SoBase *> copied_references;
 
 private:
+  static int getMaximumReadDepth(void);
+
   SoInput * owner;
+  int readdepth;
+  int maximumreaddepth;
 };
 
 // *************************************************************************

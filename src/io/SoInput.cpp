@@ -75,7 +75,12 @@
   crash. This is an intrinsic limitation for Microsoft Windows DLLs.
 
 
-  This class supports one environment variable called
+  The maximum object nesting depth accepted by the scene parser is 128.
+  The COIN_SOINPUT_MAXIMUM_NESTING_DEPTH environment variable can lower
+  this limit to a value from 1 through 128 for applications that require a
+  smaller parsing budget. Invalid values leave the default limit in place.
+
+  This class also supports an environment variable called
   COIN_SOINPUT_SEARCH_GLOBAL_DICT.  When set to "1", the global
   dictionary is searched after the current file dictionary when
   resolving USE keywords. This makes it possible to reference nodes in
