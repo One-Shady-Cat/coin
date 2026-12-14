@@ -128,7 +128,11 @@ SbBool SoStream::read##_suffix_(_type_ &value) \
 { \
   if (isBinary()) { \
     char temp[sizeof(_type_)]; \
-    readBinaryArray(&temp, sizeof(_type_)); \
+    if (readBinaryArray(&temp, sizeof(_type_)) != sizeof(_type_)) { \
+      value = _type_(); \
+      setBadBit(); \
+      return FALSE; \
+    } \
     value = ntoh_##_type_(temp, needEndianConversion); \
   } else { \
     _readCode_; \
