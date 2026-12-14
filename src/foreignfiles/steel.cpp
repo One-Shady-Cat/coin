@@ -52,6 +52,7 @@
  * ********************************************************************** */
 
 #include <cassert>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 
@@ -762,8 +763,8 @@ struct stl_reader_s {
   unsigned int linenum;
   int pending;
   int vertex;
-  int facets;
-  int facets_total;
+  uint32_t facets;
+  uint32_t facets_total;
   int hickups;
 };
 
@@ -2235,11 +2236,32 @@ stl_ntohl(uint32_t word)
 }
 
 static
-void
+uint32_t
+stl_reader_facet_limit(void)
+{
+  /* Bound synchronous import work; applications can raise this for larger files. */
+  const uint32_t default_limit = 1000000U;
+  const char * value = getenv("COIN_STL_MAX_FACETS");
+  char * endptr;
+  unsigned long parsed;
+  if ( value == NULL || value[0] < '0' || value[0] > '9' ) {
+    return default_limit;
+  }
+  errno = 0;
+  endptr = NULL;
+  parsed = strtoul(value, &endptr, 10);
+  if ( errno == ERANGE || endptr == value || *endptr != '\0' ||
+       parsed == 0 || parsed > UINT32_MAX ) {
+    return default_limit;
+  }
+  return (uint32_t) parsed;
+}
+
+static
+int
 stl_reader_binary_facet(stl_reader * reader)
 {
-  int readok = 1; 
-  // FIXME: use one 50-byte read operation instead
+  unsigned char bytes[50];
   union {
     unsigned char bytes[4];
     uint32_t data;
@@ -2250,47 +2272,50 @@ stl_reader_binary_facet(stl_reader * reader)
   assert(reader != NULL);
   assert(reader->file != NULL);
   assert(reader->facet != NULL);
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  if ( fread(bytes, 1, sizeof(bytes), reader->file) != sizeof(bytes) ) {
+    reader->error = "premature end of binary STL file";
+    return FALSE;
+  }
+  memcpy(data.bytes, bytes, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->nx = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 4, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->ny = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 8, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->nz = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 12, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v1x = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 16, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v1y = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 20, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v1z = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 24, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v2x = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 28, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v2y = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 32, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v2z = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 36, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v3x = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 40, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v3y = data.real;
-  readok &= fread(&data.bytes, 4, 1, reader->file);
+  memcpy(data.bytes, bytes + 44, 4);
   data.data = stl_ntohl(data.data);
   reader->facet->v3z = data.real;
-  readok &= fread(&data.bytes, 2, 1, reader->file);
-  /* byteswap? */
-  reader->facet->color = data.bytes[0] | (data.bytes[1] << 8);
+  reader->facet->color = bytes[48] | (bytes[49] << 8);
   /* fprintf(stderr, "  color : 0x%04x\n", reader->facet->color); */
   reader->facets++;
+  return TRUE;
 }
 
 static
@@ -2697,6 +2722,8 @@ stl_reader_create(const char * filename)
   stl_reader * reader;
   int id;
   long length;
+  uint32_t facet_count;
+  uint64_t expected_length;
   unsigned char bytes[4];
   assert(filename != NULL);
   reader = (stl_reader *) malloc(sizeof(stl_reader));
@@ -2725,25 +2752,40 @@ stl_reader_create(const char * filename)
 
   /* check if file is binary stl file first */
   do {
-    int readok = 1;
     /* FIXME: scan header for "COLOR=" for the "Materialise" color extension */
     reader->linenum = 0;
-    readok &= !fseek(reader->file, 0, SEEK_END);
+    if ( fseek(reader->file, 0, SEEK_END) != 0 ) break;
     length = ftell(reader->file);
-    readok &= !fseek(reader->file, 80, SEEK_SET);
-    readok &= fread(bytes, 4, 1, reader->file);
-    reader->facets_total =
-      (bytes[3] << 24) | (bytes[2] << 16) | (bytes[1] << 8) | bytes[0];
-    if ( (84 + (reader->facets_total * 50)) != length ) {
+    if ( length < 0 || fseek(reader->file, 80, SEEK_SET) != 0 ||
+         fread(bytes, 1, sizeof(bytes), reader->file) != sizeof(bytes) ) break;
+    facet_count =
+      ((uint32_t) bytes[3] << 24) | ((uint32_t) bytes[2] << 16) |
+      ((uint32_t) bytes[1] << 8) | (uint32_t) bytes[0];
+    expected_length = 84ULL + ((uint64_t) facet_count * 50ULL);
+    if ( expected_length != (uint64_t) length ) {
       break; /* not a binary stl file */
     }
+    reader->facets_total = facet_count;
     reader->flags |= STL_BINARY;
-    readok &= !fseek(reader->file, 0, SEEK_SET);
+    if ( facet_count > stl_reader_facet_limit() ) {
+      reader->error = "binary STL facet limit exceeded";
+      reader->pending = STL_ERROR;
+      return reader;
+    }
+    if ( fseek(reader->file, 0, SEEK_SET) != 0 ) {
+      reader->error = "unable to read binary STL header";
+      reader->pending = STL_ERROR;
+      return reader;
+    }
     reader->info = static_cast<char *>(malloc(81));
     assert(reader->info);
-    readok &= fread(reader->info, 80, 1, reader->file);
+    if ( fread(reader->info, 1, 80, reader->file) != 80 ||
+         fseek(reader->file, 84, SEEK_SET) != 0 ) {
+      reader->error = "premature end of binary STL file";
+      reader->pending = STL_ERROR;
+      return reader;
+    }
     reader->info[80] = '\0';
-    readok &= !fseek(reader->file, 84, SEEK_SET); /* position of first facet */
     reader->pending = STL_INIT_INFO;
     return reader;
   } while ( FALSE );
@@ -2839,10 +2881,12 @@ stl_reader_peek(stl_reader * reader)
     stl_yyin = reader->file;
     peekval = stl_scan(reader);
   } else {
-    if ( reader->facets == reader->facets_total ) {
+    if ( reader->facets >= reader->facets_total ) {
       return STL_END;
     }
-    stl_reader_binary_facet(reader);
+    if ( !stl_reader_binary_facet(reader) ) {
+      return STL_ERROR;
+    }
     return STL_FACET;
   }
   if ( reader->error ) {
