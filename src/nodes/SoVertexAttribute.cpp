@@ -543,6 +543,7 @@ SoVertexAttributeP::setDataPtr(void)
 #include <Inventor/SoDB.h>
 #include <Inventor/SoInput.h>
 #include <Inventor/nodes/SoSeparator.h>
+#include <Inventor/fields/SoMFVec3f.h>
 
 static SoSeparator *
 read_vertex_attribute(const char * typenamevalue, const char * values)
