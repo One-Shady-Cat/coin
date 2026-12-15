@@ -133,6 +133,26 @@ public:
 
 inline void nop(const char *, ...) { }
 
+static SoMField *
+SoVertexAttribute_createValuesField(const SoType datatype)
+{
+  if (datatype == SoType::badType() ||
+      !datatype.isDerivedFrom(SoMField::getClassTypeId()) ||
+      !datatype.canCreateInstance()) {
+    return NULL;
+  }
+
+  if (datatype != SoMFFloat::getClassTypeId() &&
+      datatype != SoMFVec2f::getClassTypeId() &&
+      datatype != SoMFVec3f::getClassTypeId() &&
+      datatype != SoMFVec4f::getClassTypeId() &&
+      datatype != SoMFShort::getClassTypeId()) {
+    return NULL;
+  }
+
+  return static_cast<SoMField *>(datatype.createInstance());
+}
+
 // *************************************************************************
 
 // overridden to return the private fielddata
@@ -362,14 +382,19 @@ SoVertexAttribute::readInstance(SoInput * in, unsigned short COIN_UNUSED_ARG(fla
     if (fieldname == typenamekey) {
       err = !this->typeName.read(in, typenamekey);
       if (!err) {
-        if (PRIVATE(this)->valuesfield.get()) {
-          PRIVATE(this)->valuesfield.reset(NULL);
-        }
         SoType datatype = SoType::fromName(this->typeName.getValue());
-        PRIVATE(this)->valuesfield.reset((SoMField *)datatype.createInstance());
+        PRIVATE(this)->valuesfield.reset(
+          SoVertexAttribute_createValuesField(datatype));
+        this->initFieldData();
         if (PRIVATE(this)->valuesfield.get()) {
           PRIVATE(this)->fielddata->addField(this, valueskey,
                                              PRIVATE(this)->valuesfield.get());
+        }
+        else {
+          SoReadError::post(in,
+                            "Unsupported VertexAttribute field type '%s'",
+                            this->typeName.getValue().getString());
+          err = TRUE;
         }
       }
     }
@@ -420,9 +445,18 @@ SoVertexAttribute::notify(SoNotList * list)
   SoField * field = list->getLastField();
   if (field == &this->typeName) {
     SoType datatype = SoType::fromName(this->typeName.getValue());
-    PRIVATE(this)->valuesfield.reset((SoMField *)datatype.createInstance());
-    PRIVATE(this)->fielddata->addField(this, "values",
-                                       PRIVATE(this)->valuesfield.get());
+    PRIVATE(this)->valuesfield.reset(
+      SoVertexAttribute_createValuesField(datatype));
+    this->initFieldData();
+    if (PRIVATE(this)->valuesfield.get()) {
+      PRIVATE(this)->fielddata->addField(this, "values",
+                                         PRIVATE(this)->valuesfield.get());
+    }
+    else {
+      SoDebugError::postWarning("SoVertexAttribute::notify",
+                                "Unsupported field type '%s'",
+                                this->typeName.getValue().getString());
+    }
   }
   inherited::notify(list);
 }
@@ -502,3 +536,105 @@ SoVertexAttributeP::setDataPtr(void)
 #undef PRIVATE
 #undef PUBLIC
 #undef DMSG
+
+#ifdef COIN_TEST_SUITE
+
+#include <Inventor/SbString.h>
+#include <Inventor/SoDB.h>
+#include <Inventor/SoInput.h>
+#include <Inventor/nodes/SoSeparator.h>
+#include <Inventor/fields/SoMFVec3f.h>
+
+static SoSeparator *
+read_vertex_attribute(const char * typenamevalue, const char * values)
+{
+  SbString scene;
+  scene.sprintf("#Inventor V2.1 ascii\n"
+                "VertexAttribute { typeName %s values %s }\n",
+                typenamevalue, values);
+  SoInput in;
+  in.setBuffer(scene.getString(), scene.getLength());
+  return SoDB::readAll(&in);
+}
+
+BOOST_AUTO_TEST_CASE(rejects_invalid_vertex_attribute_types)
+{
+  const char * invalidtypes[] = {
+    "Separator",
+    "SoMField",
+    "SoMFInt32",
+    "NotARegisteredType",
+    NULL
+  };
+  const char * filters[] = { "Unsupported VertexAttribute field type", NULL };
+  PushMessageSuppressFilters(filters);
+
+  for (int i = 0; invalidtypes[i] != NULL; i++) {
+    SoSeparator * root = read_vertex_attribute(invalidtypes[i], "[]");
+    BOOST_CHECK_MESSAGE(root == NULL,
+                        "accepted an invalid VertexAttribute field type");
+    if (root) {
+      root->ref();
+      root->unref();
+    }
+  }
+
+  PopMessageSuppressFilters();
+}
+
+BOOST_AUTO_TEST_CASE(reads_supported_vertex_attribute_types)
+{
+  const char * validtypes[] = {
+    "SoMFFloat",
+    "SoMFVec2f",
+    "SoMFVec3f",
+    "SoMFVec4f",
+    "SoMFShort"
+  };
+  const char * values[] = {
+    "[ 1, 2 ]",
+    "[ 1 2, 3 4 ]",
+    "[ 1 2 3, 4 5 6 ]",
+    "[ 1 2 3 4, 5 6 7 8 ]",
+    "[ 1, 2 ]"
+  };
+
+  for (int i = 0; i < 5; i++) {
+    SoSeparator * root = read_vertex_attribute(validtypes[i], values[i]);
+    BOOST_REQUIRE_MESSAGE(root != NULL,
+                          "rejected a supported VertexAttribute field type");
+    root->ref();
+    BOOST_REQUIRE_EQUAL(root->getNumChildren(), 1);
+    SoVertexAttribute * attribute =
+      static_cast<SoVertexAttribute *>(root->getChild(0));
+    BOOST_REQUIRE(attribute->getValuesField() != NULL);
+    BOOST_CHECK(attribute->getValuesField()->getTypeId() ==
+                SoType::fromName(validtypes[i]));
+    BOOST_CHECK_EQUAL(attribute->getValuesField()->getNum(), 2);
+    root->unref();
+  }
+}
+
+BOOST_AUTO_TEST_CASE(validates_notified_vertex_attribute_types)
+{
+  SoVertexAttribute * attribute = new SoVertexAttribute;
+  attribute->ref();
+
+  const char * filters[] = { "Unsupported field type", NULL };
+  PushMessageSuppressFilters(filters);
+  attribute->typeName = "Separator";
+  PopMessageSuppressFilters();
+  BOOST_CHECK(attribute->getValuesField() == NULL);
+  BOOST_CHECK(attribute->getField(SbName("values")) == NULL);
+
+  attribute->typeName = "SoMFVec3f";
+  BOOST_REQUIRE(attribute->getValuesField() != NULL);
+  BOOST_CHECK(attribute->getValuesField()->getTypeId() ==
+              SoMFVec3f::getClassTypeId());
+  BOOST_CHECK(attribute->getField(SbName("values")) ==
+              attribute->getValuesField());
+
+  attribute->unref();
+}
+
+#endif // COIN_TEST_SUITE
