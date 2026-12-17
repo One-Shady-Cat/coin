@@ -1507,14 +1507,14 @@ SoRenderManager::renderDrawListPipeline(const SbBool clearwindow,
       return;
     }
 #endif
+    PRIVATE(this)->lastRenderResult.fallbackReason =
+      RenderResult::FallbackReason::TRAVERSAL_UNSUPPORTED;
     SoDebugError::post(
       "SoRenderManager::renderDrawListPipeline",
       "retained traversal cannot render this frame: %s",
       reason ? reason : "unsupported retained rendering semantics");
     PRIVATE(this)->drawListCallbackScope = FALSE;
     PRIVATE(this)->invokePostRenderCallbacks();
-    PRIVATE(this)->lastRenderResult.fallbackReason =
-      RenderResult::FallbackReason::TRAVERSAL_UNSUPPORTED;
     return;
   }
 
@@ -2744,6 +2744,16 @@ SoRenderManager::getRenderPhaseStatistics(void) const
   return PRIVATE(this)->renderPhaseStatistics;
 }
 
+// An attempted DrawList frame can leave a partially constructed draw list.
+// It cannot be used to answer picks until a render succeeds again.
+static bool
+rejectedRetainedFrame(const SoRenderManager::RenderResult & frame)
+{
+  return frame.requestedPipeline == SoRenderManager::RenderPipeline::DRAW_LIST &&
+    !frame.rendered &&
+    frame.fallbackReason != SoRenderManager::RenderResult::FallbackReason::NONE;
+}
+
 SbBool
 SoRenderManager::pickClosest(const int x, const int y, const int radius,
                              SoPickedPoint *& result)
@@ -2754,7 +2764,8 @@ SoRenderManager::pickClosest(const int x, const int y, const int radius,
     PRIVATE(this)->renderPhaseStatistics;
   resetPickStatistics(phaseStatistics);
   const SbBool measurePhases = PRIVATE(this)->renderPhaseTimingEnabled;
-  if (PRIVATE(this)->renderPipeline != RenderPipeline::DRAW_LIST ||
+  if (rejectedRetainedFrame(PRIVATE(this)->lastRenderResult) ||
+      PRIVATE(this)->renderPipeline != RenderPipeline::DRAW_LIST ||
       !PRIVATE(this)->renderBackend || !PRIVATE(this)->irAction ||
       !PRIVATE(this)->renderBackend->isInitialized()) return FALSE;
 
@@ -2821,7 +2832,8 @@ SoRenderManager::pickDepthStack(const int x, const int y, const int radius,
   resetPickStatistics(phaseStatistics);
   const SbBool measurePhases = PRIVATE(this)->renderPhaseTimingEnabled;
   results.truncate(0);
-  if (PRIVATE(this)->renderPipeline != RenderPipeline::DRAW_LIST ||
+  if (rejectedRetainedFrame(PRIVATE(this)->lastRenderResult) ||
+      PRIVATE(this)->renderPipeline != RenderPipeline::DRAW_LIST ||
       !PRIVATE(this)->renderBackend || !PRIVATE(this)->irAction ||
       !PRIVATE(this)->renderBackend->isInitialized()) return FALSE;
 
@@ -2883,7 +2895,8 @@ SoRenderManager::pickVisibleRegion(const SbBox2s & region,
                                    SoPickedPointList & results)
 {
   results.truncate(0);
-  if (PRIVATE(this)->renderPipeline != RenderPipeline::DRAW_LIST ||
+  if (rejectedRetainedFrame(PRIVATE(this)->lastRenderResult) ||
+      PRIVATE(this)->renderPipeline != RenderPipeline::DRAW_LIST ||
       !PRIVATE(this)->renderBackend || !PRIVATE(this)->irAction ||
       !PRIVATE(this)->renderBackend->isInitialized()) return FALSE;
 
